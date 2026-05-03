@@ -30,7 +30,6 @@ def compute_rest_features(game_logs: pd.DataFrame) -> pd.DataFrame:
         (df["game_date_dt"] - df["prev_game_date"]).dt.days.clip(upper=7).fillna(7).astype(int)
     )
     df["is_back_to_back"] = (df["days_rest"] == 1).astype(int)
-    df["is_second_of_b2b"] = df["is_back_to_back"]
     df["is_home"] = (df["home_away"] == "H").astype(int)
 
     df["games_in_last_7_days"] = grouped["game_date_dt"].transform(
