@@ -1,0 +1,9 @@
+model,filter,bets,wins,losses,win_%,net_units,roi_%
+baseline-season-avg,all bets,6124,3182,2942,52.0,-145.25,-2.37
+baseline-season-avg,edge >1,3488,1862,1626,53.4,5.19,0.15
+baseline-season-avg,edge >2,1791,982,809,54.8,49.1,2.74
+baseline-season-avg,edge >3,850,469,381,55.2,27.57,3.24
+baseline-roll5,all bets,6176,3177,2999,51.4,-205.37,-3.33
+baseline-roll5,edge >1,4351,2276,2075,52.3,-74.55,-1.71
+baseline-roll5,edge >2,2796,1451,1345,51.9,-64.93,-2.32
+baseline-roll5,edge >3,1655,853,802,51.5,-48.2,-2.91

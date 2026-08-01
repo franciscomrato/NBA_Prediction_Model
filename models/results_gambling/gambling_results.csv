@@ -1,0 +1,9 @@
+model,filter,bets,wins,losses,win_%,net_units,roi_%
+two_layer,all bets,6176,3312,2864,53.6,45.24,0.73
+two_layer,edge >1,3374,1892,1482,56.1,174.72,5.18
+two_layer,edge >2,1422,815,607,57.3,103.62,7.29
+two_layer,edge >3,497,311,186,62.6,84.24,16.95
+quantile,all bets,6176,3326,2850,53.9,72.78,1.18
+quantile,edge >1,3402,1902,1500,55.9,165.38,4.86
+quantile,edge >2,1438,822,616,57.2,99.66,6.93
+quantile,edge >3,517,320,197,61.9,81.35,15.73

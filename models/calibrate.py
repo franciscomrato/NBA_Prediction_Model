@@ -360,6 +360,15 @@ def main() -> None:
             f"  {prop:10s}: raw ECE={raw_ece:.4f} → calibrated ECE={cal_ece:.4f}  [{status}]"
         )
 
+    # Persist so the numbers survive the run — otherwise they only exist in
+    # this terminal's scrollback and cannot be cited anywhere.
+    rows = [{"prop": prop, **m} for prop, m in all_metrics.items() if m]
+    if rows:
+        out_path = MODELS_DIR / "calibration_metrics.csv"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(out_path, index=False)
+        print(f"\nSaved calibration metrics → {out_path.relative_to(ROOT)}")
+
 
 if __name__ == "__main__":
     main()
