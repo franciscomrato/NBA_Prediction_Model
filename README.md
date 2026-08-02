@@ -1,8 +1,38 @@
 # NBA Player Prop Prediction System
 
-A machine learning pipeline that predicts NBA player **points**, **rebounds**, and **assists** from free public data, with a live CLI for same-day predictions and optional sportsbook edge analysis.
+Calibrated probabilistic forecasting of NBA player performance — **points**,
+**rebounds**, and **assists** — built entirely on free public data.
 
-**No paid data subscriptions required.** The training pipeline runs on historical CSVs from public sources; live predictions pull from free NBA stats endpoints.
+The system forecasts outcome *distributions* rather than point estimates. For
+any threshold it answers "what is the probability this player exceeds it?", and
+those probabilities are isotonically calibrated on held-out data and scored by
+Expected Calibration Error, so that a stated 60% is meant to occur about 60% of
+the time (measured ECE 0.0034–0.0050 — see
+[Results](#probability-calibration-isotonic)). Getting the *shape* of the
+uncertainty right matters more here than minimising average error: player
+scoring is right-skewed and heteroskedastic, and a model with good MAE can still
+be badly wrong about how often a star breaks 30.
+
+Calibration metrics on their own are self-referential — a model can be
+beautifully calibrated against its own training distribution and still know
+nothing. So the forecasts are also tested against **market prices**. Sportsbook
+lines are an independent, financially-motivated consensus forecast, continuously
+corrected by people with money at stake; simulating bets against historical
+lines is therefore a falsifiable external check on whether the model's
+probabilities carry information the market has not already priced in. **Betting
+is the measuring instrument, not the objective.** The interesting question is
+not "can this make money" but "does a calibrated forecast built from public data
+contain signal that a well-priced market misses" — and the honest answer here is
+*a little, sometimes, with caveats*.
+
+**No paid data subscriptions required.** The training pipeline runs on
+historical CSVs from public sources; live predictions pull from free NBA stats
+endpoints.
+
+> See [Results](#results) for what was measured, and
+> [Limitations](#limitations) for what those numbers do not establish. Several
+> of the headline figures come with material caveats, and they are stated there
+> rather than buried.
 
 ---
 
@@ -13,8 +43,8 @@ A machine learning pipeline that predicts NBA player **points**, **rebounds**, a
 - **Hurdle minutes model** — playing time is zero-inflated in the playoffs; the model correctly handles this with a two-stage architecture: `P(play) × E[minutes | plays]`
 - **Quantile regression at α = 0.55** — predicts the 55th-percentile outcome rather than the mean, counteracting consistent underprediction of high-usage players caused by regression to the mean
 - **Isotonic calibration with ECE reporting** — post-hoc probability calibration is fitted on the validation set; Expected Calibration Error is checked against thresholds at the end of each training run
-- **Training / inference parity** — the same 43 features are built identically in the offline pipeline and the live CLI; no silent feature drift
-- **Gambling P&L validation** — model predictions are joined with real historical sportsbook lines (BettingPros 2021-22 data) and simulated as 1-unit bets to confirm edge beyond just MAE metrics
+- **Training / inference parity** — the same 46 features are built identically in the offline pipeline and the live CLI; no silent feature drift
+- **Gambling P&L validation** — predictions from all three architectures, including the deployed ensemble, are joined with real historical sportsbook lines (BettingPros 2021-22 data) and simulated as 1-unit bets to *test* for edge beyond MAE metrics; see [Results](#gambling-pl-backtest--2021-22-holdout) for what it found and [Limitations](#limitations) for what it doesn't establish
 
 ---
 
@@ -30,7 +60,7 @@ number — keep them separate when reading:
 |---|---|---|
 | Split | Newest 10% chronologically | Full 2021-22 season held out |
 | Rows | 11,282 player-games | 6,176 matched bets |
-| Model scored | Multi-quantile ensemble (deployed artifact) | Two-layer and single-quantile |
+| Model scored | Multi-quantile ensemble (deployed artifact) | All three, including the deployed ensemble |
 | Props | points, rebounds, assists | points only |
 
 ### Prediction accuracy
@@ -138,8 +168,16 @@ matched to BettingPros points lines, giving 6,176 bets from 9,203 available
 lines (67.1%). Bets are 1 unit at the posted moneyline; **break-even at −115 is
 53.49%**.
 
+All three architectures are retrained from scratch on non-2021-22 data, including
+the **multi-quantile ensemble that `today/` actually deploys**. Its point
+prediction is Q50, matching how it is scored in the accuracy tables.
+
 | Model | Filter | Bets | Win rate | Net units | ROI |
 |---|---|---|---|---|---|
+| **Ensemble (deployed)** | all bets | 6,176 | **54.0%** | +88.82 | **+1.44%** |
+| **Ensemble (deployed)** | edge > 1 | 3,265 | 56.1% | **+176.62** | **+5.41%** |
+| **Ensemble (deployed)** | edge > 2 | 1,295 | **59.0%** | **+136.65** | **+10.55%** |
+| **Ensemble (deployed)** | edge > 3 | 444 | 61.5% | +65.45 | +14.74% |
 | Two-layer | all bets | 6,176 | 53.6% | +45.24 | +0.73% |
 | Two-layer | edge > 1 | 3,374 | 56.1% | +174.72 | +5.18% |
 | Two-layer | edge > 2 | 1,422 | 57.3% | +103.62 | +7.29% |
@@ -159,49 +197,73 @@ lines (67.1%). Bets are 1 unit at the posted moneyline; **break-even at −115 i
 
 Reading this honestly:
 
-- **Unfiltered, the edge is marginal.** 53.6% and 53.9% sit barely above the
-  53.49% break-even. On 6,176 bets that is inside the noise band — a
-  coin-flip bettor's 95% interval on 6,176 trials is roughly ±1.25%. The
-  all-bets result alone does not demonstrate edge.
+- **The deployed ensemble is the best of the three**, and it wins where sample
+  size is largest: highest win rate unfiltered (54.0%) and the best ROI at both
+  the `edge > 1` and `edge > 2` filters (+5.41%, +10.55%). It places fewer bets
+  than the other two at every threshold, so it is more selective as well as more
+  accurate. It loses only at `edge > 3`, on 444 bets.
+- **Unfiltered, the edge is still marginal.** 54.0% against a 53.49% break-even
+  is half a percentage point. A coin-flip bettor's 95% interval on 6,176 trials
+  is roughly ±1.25%, so the all-bets result on its own does not demonstrate
+  edge — it is consistent with luck.
 - **The edge filters are where the result lives**, and they clear break-even by
   a real margin. But the naive season-average bettor *also* trends positive as
   the threshold rises (−2.37% → +3.24%), so **part of that gain is a selection
   effect, not model skill** — filtering on large disagreement with the line
-  selects games where the line is soft for any predictor. The model's advantage
-  over the baseline at the same threshold (+5.18% vs +0.15% at edge > 1) is the
-  honest measure of what the model adds.
-- **The best-looking cell is the least reliable.** The +16.95% ROI at edge > 3
-  rests on 497 bets. Its confidence interval is wide enough to include figures
-  well below break-even.
+  selects games where the line is soft for any predictor. The ensemble's margin
+  over the baseline at the same threshold (+5.41% vs +0.15% at `edge > 1`) is
+  the honest measure of what the model adds.
+- **The best-looking cell is the least reliable.** The +16.95% ROI at `edge > 3`
+  rests on 497 bets, and the ensemble's +14.74% on 444. Those confidence
+  intervals are wide enough to include figures well below break-even, and the
+  ordering between models at that threshold should not be read as meaningful.
 - **Points only.** BettingPros data covers one prop type; rebounds and assists
   have no P&L validation at all.
 - No vig-free closing line was available, so this does not measure performance
   against closing line value — the standard test of genuine betting edge.
+- The betting rule tested here (`|prediction − line| > threshold`) is **not the
+  rule the live CLI uses**, which bets on calibrated probability and expected
+  value. See [Limitations](#the-betting-rule-tested-is-not-the-rule-that-ships).
 
 *Source: `models/results_gambling/gambling_results.csv`,
 `models/results_gambling/baseline_gambling_results.csv`*
 
 ### How accurate is the market?
 
-On the same 6,176 matched rows, scoring each predictor against actual points:
+Every predictor scored against actual points on the same 6,176 matched rows —
+models, naive baselines, and the sportsbook line itself:
 
 | Predictor | MAE | RMSE |
 |---|---|---|
-| Sportsbook line | 5.019 | 6.375 |
-| Baseline: season average | 5.193 | 6.656 |
-| Baseline: 5-game rolling average | 5.402 | 6.921 |
+| **Sportsbook line** | **5.019** | **6.375** |
+| Ensemble (deployed) | 5.041 | 6.458 |
+| Two-layer | 5.055 | 6.419 |
+| Single quantile | 5.064 | 6.431 |
+| *Baseline: season average* | *5.193* | *6.656* |
+| *Baseline: 5-game rolling average* | *5.402* | *6.921* |
 
-The posted line is a strong predictor — it beats both naive baselines outright.
-This is the bar the model has to clear to profit, and it explains why the
-unfiltered win rate hugs break-even.
+**The line is more accurate than every model here.** It beats the deployed
+ensemble by 0.022 MAE (0.4%) and 0.083 RMSE (1.3%), and beats the other two by
+more. The models clearly beat the naive baselines, but they do not beat the
+market at forecasting the number.
 
-> **Not comparable to the accuracy tables above.** The model's MAE on these
-> 2021-22 rows is printed by `gambling_eval.py` but never written to disk, so it
-> cannot be quoted here. The 4.522 points MAE in the accuracy table is from a
-> different season and a different split, and setting it against 5.019 would be
-> an invalid comparison.
+That is the most important row in this README, and it reframes the P&L result
+above. **The positive ROI does not come from being a better forecaster on
+average** — it cannot, since the model is slightly worse on average. It comes
+from *where* the model disagrees: if the disagreements are concentrated on the
+lines the market prices worst, selective betting can profit even from a model
+with worse aggregate error. That is a coherent mechanism and it is what the edge
+filters exploit, but this evaluation does not isolate it from the two
+alternatives — that the same selection effect helps any predictor
+(the naive baseline improves under filtering too), and that the price data has
+the one-sided limitation described in [Limitations](#the-recorded-price-is-only-one-side-of-the-market).
 
-*Source: `models/results_gambling/baseline_accuracy.csv`*
+Read together: the model is a competent forecaster that is nonetheless
+out-forecast by a well-priced market, showing a modest, filter-dependent, and
+not-fully-isolated betting edge on a single season.
+
+*Source: `models/results_gambling/holdout_accuracy.csv`,
+`models/results_gambling/baseline_accuracy.csv`*
 
 ---
 
@@ -211,7 +273,7 @@ unfiltered win rate hugs break-even.
 TRAINING PIPELINE  (python pipeline.py)
 ─────────────────────────────────────────────────────────────────────
  Free CSVs / archive                                    Models
-  PlayerStatistics   ─▶  SQLite DB  ─▶  43-feature  ─▶  ─────────────
+  PlayerStatistics   ─▶  SQLite DB  ─▶  46-feature  ─▶  ─────────────
   Games                   ─────────     dataset        Minutes hurdle
   etc.                    raw_game_logs                  P(play) ×
                           advanced_stats  Features:      E[min|play]
@@ -326,7 +388,7 @@ python pipeline.py --derive-injury-proxies --collect-odds
 | File | Description |
 |---|---|
 | `data/nba_props.db` | SQLite database with all collected tables |
-| `data/master_dataset.parquet` | 43-feature training dataset (all props combined) |
+| `data/master_dataset.parquet` | 45-feature training dataset (all props combined); `pred_min` is added by the next pipeline step, bringing the per-prop datasets to 46 |
 | `data/points_dataset.parquet` | Per-prop dataset for points |
 | `data/rebounds_dataset.parquet` | Per-prop dataset for rebounds |
 | `data/assists_dataset.parquet` | Per-prop dataset for assists |
@@ -352,7 +414,8 @@ python models/gambling_eval.py
 | File | Description |
 |---|---|
 | `models/results/baseline_results.csv` | Naive-baseline accuracy on the benchmark test split |
-| `models/results_gambling/gambling_results.csv` | Model P&L by edge threshold, 2021-22 holdout |
+| `models/results_gambling/gambling_results.csv` | Model P&L by edge threshold, 2021-22 holdout (all three architectures) |
+| `models/results_gambling/holdout_accuracy.csv` | Model MAE / RMSE on the matched betting rows |
 | `models/results_gambling/baseline_gambling_results.csv` | Naive-baseline P&L on the identical bets |
 | `models/results_gambling/baseline_accuracy.csv` | Sportsbook-line and baseline MAE on the matched rows |
 
@@ -366,7 +429,7 @@ After training, run predictions for tonight's games:
 .venv/bin/python -m today.cli
 ```
 
-The CLI fetches the schedule, game logs, and rosters from `stats.nba.com` (free, no account required), builds all 43 features in real time, and displays a prediction table:
+The CLI fetches the schedule, game logs, and rosters from `stats.nba.com` (free, no account required), builds all 46 features in real time, and displays a prediction table:
 
 ```
 ══════════════════════════════════════════════════════════════════
@@ -404,7 +467,10 @@ Without it the CLI still runs — predictions display and prop lines show as `--
 
 ## Feature Engineering
 
-43 features across six categories, all constructed with strict temporal ordering:
+The stat models (points, rebounds, assists) use **46 features** across the first
+six categories below, all constructed with strict temporal ordering. The minutes
+model uses a **separate 27-feature set** that adds playoff series state — those
+features are listed in the last row and are *not* part of the 46:
 
 | Category | Features | Key Design Note |
 |---|---|---|
@@ -413,7 +479,7 @@ Without it the CLI still runs — predictions display and prop lines show as `--
 | **Defence vs. Position (DVP)** | Points, rebounds, assists allowed to each position group | Cumulative sum minus the current game — zero leakage within season |
 | **Lineup** | Teammates absent, star absent, PG absent, available team scoring | Seasonal roster vs. game-day roster comparison |
 | **Schedule / context** | Rest days, home/away, days into season, games in last 7, playoff flag | Playoff flag read from `game_id[0]` prefix — more reliable than calendar heuristics |
-| **Playoff series state** | Series lead, elimination game flag, prior-game margin, series-scoped minutes | Fully decoded from `game_id` in format `4SSRRMMG` — no external dependency |
+| **Playoff series state** *(minutes model only)* | Series lead, elimination game flag, prior-game margin, series-scoped minutes | Fully decoded from `game_id` in format `4SSRRMMG` — no external dependency |
 | **Prior-season profile** | USG%, TS%, AST%, REB%, minutes per game | Position-group median → global median imputation for first-season players |
 
 ---
@@ -457,17 +523,24 @@ Series-specific features (`prev_game_min_same_series`, `avg_min_in_current_serie
 
 `models/gambling_eval.py` provides a second, fully independent validation pass:
 
-- Re-trains on all seasons **except** 2021-22
+- Re-trains **all three architectures** — two-layer, single quantile, and the
+  deployed multi-quantile ensemble — on all seasons **except** 2021-22
 - Predicts points for all 2021-22 games
 - Joins predictions with historical BettingPros prop lines
 - Simulates 1-unit bets at edge thresholds of 0, 1, 2, and 3 points
-- Reports net P&L, win rate, and ROI per model and threshold
+- Reports net P&L, win rate, and ROI per model and threshold, plus each model's
+  MAE and RMSE on the matched rows
+
+The ensemble is retrained here rather than loaded: the deployed artifact's
+training split contains the whole 2021-22 season, so scoring it on this holdout
+would be leakage.
 
 A model with strong MAE still needs to be tested against real lines — see
 [Results](#gambling-pl-backtest--2021-22-holdout) for the measured outcome.
-Unfiltered, the model clears the −115 break-even by well under a percentage
-point; the positive ROI comes from the edge-threshold filters, and part of that
-is a selection effect that a naive baseline shares. Read the caveats there
+Unfiltered, the deployed model clears the −115 break-even by about half a
+percentage point; the positive ROI comes from the edge-threshold filters, and
+part of that is a selection effect that a naive baseline shares. The model is
+also *less* accurate than the posted line on these rows. Read the caveats there
 before treating these numbers as evidence of a profitable system.
 
 > Break-even win rate at −115 juice: **~53.5%** (exactly 53.49%)
@@ -495,6 +568,216 @@ Copy `.env.example` to `.env` and configure as needed:
 ```
 
 The test suite covers the EV and Kelly math end-to-end — American odds conversion, implied probability, two-sided and one-sided vig removal, expected value, Kelly fraction, round-trip calibration, and `QuantilePrediction` monotonicity enforcement.
+
+---
+
+## Limitations
+
+The numbers in [Results](#results) are real, but several of them measure less
+than they appear to. The most important caveats, roughly in order of how much
+they should change your reading:
+
+### Training uses actual minutes; inference uses projected minutes
+
+This is the largest gap between reported and achievable accuracy.
+[`add_predicted_minutes()`](features/assemble.py:134) sets `pred_min` to the
+**minutes the player actually played** (`out["pred_min"] = out["min"]`), and
+[`pipeline.py:55`](pipeline.py:55) applies it before training. At inference,
+[`today/features.py:383`](today/features.py:383) fills the same feature slot
+with a *projection* — from Daily Fantasy Fuel if available, otherwise from the
+internal hurdle minutes model.
+
+So the model is trained and benchmarked knowing exactly how long each player was
+on the floor, then deployed knowing only an estimate. Minutes are the dominant
+driver of counting stats, which makes this the single largest error source in
+live use. **The MAE, RMSE, and ECE figures in Results should be read as an upper
+bound on live accuracy, not a forecast of it.** The gap is not quantified
+anywhere in this repo — doing so would require a backtest that substitutes
+projected minutes at prediction time, which is not currently implemented.
+
+This is a deliberate design choice, not an oversight (the docstring explains the
+reasoning: a minutes sub-model injected prediction noise into training). But the
+consequence for the reported numbers stands.
+
+### The betting rule tested is not the rule that ships
+
+The deployed *model* is now backtested — the multi-quantile ensemble is
+retrained on non-2021-22 data and appears in the P&L table. But the deployed
+*decision rule* is not.
+
+| | Backtest | Live CLI |
+|---|---|---|
+| Model | Multi-quantile ensemble | Multi-quantile ensemble ✅ |
+| Bet trigger | `\|Q50 − line\| > threshold` | Calibrated `P(over)` vs vig-removed fair probability ❌ |
+| Sizing | Flat 1 unit | Kelly fraction, capped at 0.05 ❌ |
+| Calibration map | Not used | Isotonic map applied ❌ |
+
+The backtest collapses the ensemble to its median and bets on point-estimate
+disagreement, because that is the only rule the two older architectures can
+support and it keeps all three comparable. But the ensemble exists to produce a
+*distribution*, and [`today/ev.py`](today/ev.py:127) bets on calibrated
+probability and expected value — a rule no number in this README evaluates.
+
+Testing the shipped rule would also need the isotonic calibrator refit without
+2021-22. The saved `calibration.pkl` happens to be fitted on a 2023-24 → 2025-26
+window that excludes the holdout, but it calibrates an ensemble that *was*
+trained on 2021-22, so its probabilities are contaminated for this purpose.
+
+The harder blocker is pricing — see the next item.
+
+### The recorded price is only one side of the market
+
+`Moneyline` in the betting CSV is **not a generic two-way price**. It is the
+price of the side *BettingPros itself recommended*: their `over_under` column
+matches `sign(Projection − Line)` on 99.95% of rows, and no player-game appears
+twice, so the opposite side's price is nowhere in the file.
+
+[`_simulate_bets()`](models/gambling_eval.py:326) applies that recorded price to
+whichever side *the model* picks. When the model agrees with BettingPros'
+direction, the price is right. When it disagrees, the true price would be the
+missing side's — and since recorded prices average about −91, the absent side is
+systematically worse (roughly −130 to −135 at typical prop vig).
+
+**The P&L table is therefore optimistic on every bet where the model disagrees
+with BettingPros' pick direction**, and the edge-filtered rows select for exactly
+that kind of disagreement. The magnitude is not quantified here because the data
+needed to quantify it is the data that is missing. This is the single largest
+caveat on the ROI figures, larger than the sample-size and selection-effect
+points, and it is also why a proper EV-based backtest cannot be run from this
+file: EV requires knowing what you are actually paid on the side you take.
+
+### The two evaluations use different feature sets
+
+`pred_min` is added to the per-prop datasets after `master_dataset.parquet` is
+written, so it is absent from the master file the backtest reads. The P&L models
+therefore train on 45 features and the benchmark models on 46
+([`gambling_eval.py:163`](models/gambling_eval.py:171)).
+
+Combined with the minutes issue above, this cuts in an interesting direction:
+the backtest models are the *only* ones here trained without ground-truth
+minutes, which makes the P&L numbers the more honest of the two evaluations
+despite their other flaws. It also means the ensemble's accuracy figures in the
+two tables are not directly comparable — 4.522 MAE on the benchmark split (with
+true minutes, 46 features, 2025-26) versus 5.041 on the holdout rows (without
+`pred_min`, 45 features, 2021-22).
+
+### A single holdout season, one prop, one price snapshot
+
+Nearly all of these trace to one root cause: **the backtest runs on a single
+free CSV of 2021-22 points lines** — the only historical prop dataset I could
+find that pairs posted lines with settled results and requires no paid feed.
+Its shape dictates the shape of the evaluation.
+
+- **One season.** 2021-22 only, because that is the season the file covers. A
+  single season cannot distinguish edge from a favourable draw, and NBA scoring
+  environments shift year to year.
+- **One prop.** The file has points lines only, so rebounds and assists have
+  **no P&L validation at all** despite appearing throughout the accuracy tables.
+  This is a data-availability limit, not a modelling decision.
+- **No closing line value.** The file stores one line and one price per
+  player-game, with no timestamps and no open/close pair, so CLV — whether your
+  bet beats the price the market settles at — is *uncomputable* from it, not
+  merely unreported. This matters: CLV is the standard test of genuine edge, and
+  a model can show positive backtest ROI against stale lines and still be
+  negative-CLV.
+- **No line movement, steam, or market response is modelled**, for the same
+  reason: a single static snapshot per game carries no movement to model. Bets
+  are therefore assumed fillable at the posted price, at flat 1-unit stakes,
+  with no limits, no slippage, and no assumption that a book would keep taking
+  them.
+- **Eight configurations reported, best highlighted.** Two models × four edge
+  thresholds were evaluated and the strongest cell (+16.95% ROI, 497 bets) is
+  the most eye-catching. The thresholds were chosen as round numbers rather than
+  tuned, which limits but does not eliminate the problem: no
+  multiple-comparisons correction is applied, and with eight draws the maximum
+  is biased upward.
+- Break-even is quoted as ~53.5% for readability, but actual prices in the data
+  range from −175 to +150. The simulation uses each bet's true price, so the
+  ROI column is correct; the single break-even figure is a reference point only.
+
+### Data quality and coverage
+
+- **Eight seasons, ~113k player-games** (2018-19 → 2025-26). Depth is capped by
+  what the free public CSVs cover. Two of the eight are COVID-distorted: 2019-20
+  is the shortened bubble season (10,768 rows vs ~15,000 typical) and 2020-21
+  was a 72-game season largely without crowds. They are kept because dropping
+  them would cost roughly a fifth of the training data, but home-court and rest
+  effects learned from those years are suspect.
+- **The betting join is loose, and avoidably so.** Rows are matched on date +
+  team + *first name only* ([`_fname_key()`](models/gambling_eval.py:94) takes
+  the first token of the name). The key was presumably chosen to tolerate
+  punctuation and suffix variants — "P.J. Tucker" normalises to `pj` — but the
+  data does not require giving up the surname: only 27 of 9,391 rows (0.3%)
+  lack one. The cost is real: 69 date/team/first-name keys map to more than one
+  distinct player, and `drop_duplicates` silently keeps the first, so some bets
+  are scored against the wrong player's line. This one is a fixable bug rather
+  than a genuine constraint.
+- **67.1% line coverage** (6,176 of 9,203), the remainder lost to name and team
+  normalization failures. The misses are not random with respect to player type
+  — hyphenated names, suffixes, and mid-season trades (where the CSV's team code
+  disagrees with the game log's) are over-represented — so the evaluated bets
+  are a mildly biased sample of the available ones.
+- **Injuries are inferred, not reported.**
+  [`collect_injury_proxies()`](collection/collect_injuries.py:29) marks a player
+  absent when they have no game-log row for a game their team played, because no
+  free historical injury-report feed with pre-tip timestamps exists to train on.
+  Absence is therefore only knowable *after* the game. At inference time
+  `star_absent`, `pg_absent`, and `n_teammates_absent` must instead come from a
+  live injury report, so the feature means something subtly different in
+  training than in production. Late scratches are precisely when this diverges
+  most — and precisely when lines move most.
+
+### What the test split does and does not cover
+
+The chronological test split runs **2025-11-28 → 2026-04-06** and contains
+**zero playoff games** (`is_playoffs` mean = 0.0). The playoff-specific
+machinery this project invests heavily in — series features decoded from
+`game_id`, the hurdle minutes model built for zero-inflated playoff minutes — is
+therefore **not validated by any number in Results**.
+
+This falls out of the split rule rather than any choice about playoffs: taking
+the newest 10% of rows chronologically yields a trailing window that lands
+wherever the data happens to end. Playoffs are a small share of games and sit at
+the end of each season, so a 10% tail captures them only if collection stops
+just after a postseason. It is also a single ~4-month window, which is why these
+figures say nothing about year-over-year stability. A season-wise or rolling-
+origin split would fix both, at the cost of no longer testing on the most recent
+data.
+
+### Model and evaluation caveats
+
+- **Star under-prediction is reduced but not solved.** Every predictor tested,
+  including the model, under-predicts ≥25-point games by 6.4–8.3 points on
+  average. This is regression to the mean doing what it always does: squared-
+  error-style objectives pull predictions toward the conditional mean, and star
+  games sit in the right tail. The α = 0.55 shift is a deliberate partial
+  correction — chosen conservatively so it doesn't distort the low-scoring
+  majority — which is why it narrows the gap rather than closing it.
+  High-scoring games remain the weakest region, and they are disproportionately
+  the ones people bet.
+- **The deployed ensemble is optimised for the typical case.** It has the
+  *worst* star MAE of the three variants (7.860 vs 7.084) and loses RMSE to the
+  two-layer model on all three props, because it was selected on overall MAE —
+  a metric dominated by the role-player majority. Selecting on MAE and then
+  betting on stars is a mismatch between how the model was chosen and how it
+  would be used.
+- **The star/role split is hardcoded for points.** It thresholds on
+  `actual >= 25` ([`evaluate.py:63`](models/evaluate.py:63)) for every prop,
+  because the metric was written for points first and reused without being
+  parameterised. That makes the stored `star_mae` meaningless for rebounds and a
+  `0.0` sentinel for assists.
+- **Test coverage is thin where it matters most.** Automated tests cover only
+  the EV and Kelly math (`tests/test_ev.py`) — the part that is pure functions
+  with closed-form expected values, and so the cheapest to test. There are no
+  tests for the feature pipeline, the chronological split, or leakage, which are
+  the properties most likely to silently invalidate every number above and the
+  ones that would need fixture datasets to check properly.
+
+### Scope
+
+This is a personal research project. It is not investment advice, it does not
+account for tax or bankroll ruin, and the positive backtest ROI reported here is
+not a claim that the system is profitable against live markets today.
 
 ---
 

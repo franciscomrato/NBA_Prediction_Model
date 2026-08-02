@@ -1,10 +1,15 @@
 """Gambling P&L evaluation using 2021-22 as a clean holdout season.
 
-Trains the current TwoLayerPropModel and QuantilePropModel on every season
-*except* 2021-22, predicts on 2021-22 games, joins predictions with BettingPros
-prop lines from VinceDiR/Prop_Betting_Regression_Project (points props, 2021-22
-season), simulates 1-unit bets at the posted moneyline, and ranks models by
-net P&L.
+Trains TwoLayerPropModel, QuantilePropModel, and the multi-quantile
+QuantileEnsemble on every season *except* 2021-22, predicts on 2021-22 games,
+joins predictions with BettingPros prop lines from
+VinceDiR/Prop_Betting_Regression_Project (points props, 2021-22 season),
+simulates 1-unit bets at the posted moneyline, and ranks models by net P&L.
+
+The ensemble is included because it is the artifact today/ actually deploys;
+without it the P&L table would validate only architectures that are not
+shipped. It is retrained here rather than loaded, since the saved ensemble's
+training split contains the 2021-22 season.
 
 The 2021-22 holdout is guaranteed clean: split_dataset_holdout_season() puts
 the entire season into the test split and touches nothing from it during
@@ -40,12 +45,15 @@ from features.assemble import (  # noqa: E402
 from models.train import (  # noqa: E402
     ALPHA,
     MEAN_MODEL,
+    QUANTILE_ALPHAS,
     QUANTILE_MODEL,
     VOL_MODEL,
+    QuantileEnsemble,
     QuantilePropModel,
     TwoLayerPropModel,
     _build_preprocessor,
     _fit_pipeline,
+    _fit_quantile_ensemble,
     _subsample_for_runtime,
 )
 
@@ -275,14 +283,40 @@ def _train_holdout(master: pd.DataFrame) -> tuple[dict[str, np.ndarray], pd.Data
     joblib.dump(quantile, prop_dir / "quantile.pkl")
 
     # -------------------------------------------------------------------------
+    # Model C: Multi-quantile ensemble — the artifact today/ actually deploys
+    # -------------------------------------------------------------------------
+    # Retrained from scratch here rather than loaded from models/results/.
+    # The deployed ensemble's chronological training split spans 2018-19 through
+    # 2023-24 and therefore contains the whole 2021-22 season, so scoring the
+    # saved artifact on this holdout would be direct leakage. Fitting it with
+    # the same _fit_quantile_ensemble() the pipeline uses keeps the architecture
+    # identical while keeping 2021-22 entirely out of training.
+    print(f"\n  [C] Multi-Quantile Ensemble ({len(QUANTILE_ALPHAS)} quantiles)")
+    print(f"  [C.1] Fitting {len(QUANTILE_ALPHAS)} quantile pipelines...")
+    ensemble = _fit_quantile_ensemble(
+        preprocessor, X_train_s, y_train_s, X_val_s, y_val_s
+    )
+
+    # Point prediction is Q50, matching how the ensemble is scored in
+    # benchmark_results.csv and keeping it comparable to models A and B here.
+    ens_preds = ensemble.predict_median(X_test)
+    ens_mae = float(np.mean(np.abs(ens_preds - y_test.to_numpy())))
+    print(f"    Test MAE: {ens_mae:.3f}")
+    joblib.dump(ensemble, prop_dir / "quantile_ensemble.pkl")
+
+    # -------------------------------------------------------------------------
     # Build output DataFrame
     # -------------------------------------------------------------------------
     test_out = meta_test.reset_index(drop=True).copy()
     test_out["actual_pts"] = y_test.reset_index(drop=True)
     test_out["pred_two_layer"] = tl_preds
     test_out["pred_quantile"] = q_preds
+    test_out["pred_quantile_ensemble"] = ens_preds
 
-    return {"two_layer": tl_preds, "quantile": q_preds}, test_out
+    return (
+        {"two_layer": tl_preds, "quantile": q_preds, "quantile_ensemble": ens_preds},
+        test_out,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -392,8 +426,34 @@ def run() -> None:
 
     EDGE_THRESHOLDS = [0.0, 1.0, 2.0, 3.0]
 
+    MODEL_COLS = [
+        ("two_layer", "pred_two_layer"),
+        ("quantile", "pred_quantile"),
+        ("quantile_ensemble", "pred_quantile_ensemble"),
+    ]
+
+    # --- Point-prediction accuracy on the matched rows ---------------------
+    # Saved so the models can be compared directly against the sportsbook line
+    # and the naive baselines in baseline_accuracy.csv, which are scored on this
+    # exact row set. Previously these MAEs were printed and then lost.
+    acc_rows = []
+    for model_name, pred_col in MODEL_COLS:
+        p = merged[pred_col].to_numpy(dtype=float)
+        a = actuals.astype(float)
+        valid = ~(np.isnan(p) | np.isnan(a))
+        acc_rows.append({
+            "predictor": model_name,
+            "n_rows": int(valid.sum()),
+            "mae": float(np.mean(np.abs(p[valid] - a[valid]))),
+            "rmse": float(np.sqrt(np.mean((p[valid] - a[valid]) ** 2))),
+        })
+    acc_df = pd.DataFrame(acc_rows)
+    print("\nPoint-prediction accuracy on the matched betting rows:")
+    for r in acc_rows:
+        print(f"  {r['predictor']:<20} MAE={r['mae']:.4f}  RMSE={r['rmse']:.4f}  (n={r['n_rows']:,})")
+
     results = []
-    for model_name, pred_col in [("two_layer", "pred_two_layer"), ("quantile", "pred_quantile")]:
+    for model_name, pred_col in MODEL_COLS:
         preds = merged[pred_col].to_numpy()
         for min_edge in EDGE_THRESHOLDS:
             label = "all bets" if min_edge == 0.0 else f"edge >{min_edge:.0f}"
@@ -428,6 +488,10 @@ def run() -> None:
     out_path = GAMBLING_MODELS_DIR / "gambling_results.csv"
     pd.DataFrame(results).to_csv(out_path, index=False)
     print(f"\nResults saved → {out_path}")
+
+    acc_path = GAMBLING_MODELS_DIR / "holdout_accuracy.csv"
+    acc_df.to_csv(acc_path, index=False)
+    print(f"Accuracy saved → {acc_path}")
     print(
         "\nNote: evaluation is points-only — BettingPros data covers one prop type.\n"
         "Break-even win rate at -115 juice: ~53.5%"
